@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>QorGeniusOS - Tower Defense (Prototype)</title>
+<style>
+  :root{
+    --side-w:220px;
+    --bg:#0b0b0b;
+    --panel:#151515;
+    --accent:#00ffd1;
+    --muted:#444;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);font-family:Inter,Segoe UI,Arial,sans-serif;color:#fff;}
+  .game-wrapper{display:flex;height:100vh;align-items:stretch;}
+  .sidebar-left, .sidebar-right{
+    width:var(--side-w);
+    background:var(--panel);
+    padding:12px;
+    box-sizing:border-box;
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    border-right:1px solid rgba(255,255,255,0.03);
+  }
+  .sidebar-right{border-right:none;border-left:1px solid rgba(255,255,255,0.03);}
+  h3{margin:6px 0 2px;font-size:16px;text-align:center;color:var(--accent);}
+  .tower-btn{
+    background:#222;border:1px solid #333;border-radius:8px;padding:8px;cursor:pointer;text-align:center;
+    transition:all .15s;font-size:13px;color:#cfe;
+  }
+  .tower-btn:hover{transform:translateY(-3px);box-shadow:0 6px 18px rgba(0,255,209,0.06);border-color:var(--accent)}
+  .status{font-size:14px;text-align:center;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.02)}
+  #gameArea{flex:1;display:block;background:#000}
+  #info-box{background:#111;padding:10px;border-radius:8px;min-height:120px;font-size:13px;line-height:1.4}
+  .controls{display:flex;gap:8px;flex-direction:column;align-items:center}
+  button.btn{padding:8px 10px;border-radius:8px;border:1px solid #333;background:#111;color:#cfe;cursor:pointer}
+  button.btn:disabled{opacity:0.4;cursor:default}
+  .small{font-size:12px;color:#ccc}
+  /* countdown overlay */
+  .overlay-count{position:absolute;left:50%;top:48%;transform:translate(-50%,-50%);font-size:96px;color:yellow;font-weight:700;pointer-events:none}
+  /* responsive */
+  @media (max-width:900px){
+    :root{--side-w:160px}
+    .overlay-count{font-size:56px}
+  }
+</style>
+</head>
+<body>
+<div class="game-wrapper">
+  <!-- LEFT -->
+  <div class="sidebar-left">
+    <h3>Tower Shop</h3>
+    <div id="tower-list"></div>
+
+    <div class="status">QOR: <strong id="qor">1000</strong></div>
+    <div class="status">Wave: <strong id="wave">1</strong></div>
+    <div class="status">Status: <strong id="wave-status">Idle</strong></div>
+
+    <div class="controls">
+      <button id="start-wave" class="btn">Start Wave</button>
+      <div class="small">Click tower → then click node to place. Click placed tower to sell (50%).</div>
+    </div>
+  </div>
+
+  <!-- CANVAS -->
+  <div style="position:relative;flex:1;">
+    <canvas id="gameArea"></canvas>
+    <div id="countdown" class="overlay-count" style="display:none">3</div>
+  </div>
+
+  <!-- RIGHT -->
+  <div class="sidebar-right">
+    <h3>Info</h3>
+    <div id="info-box">Select a tower or click an enemy for details.</div>
+  </div>
+</div>
+
+<script>
+/* ---------------------------
+   Basic setup & responsive
+   --------------------------- */
+const canvas = document.getElementById('gameArea');
+const ctx = canvas.getContext('2d');
+function resizeCanvas(){
+  const side = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side-w')) || 220;
+  canvas.width = window.innerWidth - (side*2);
+  canvas.height = window.innerHeight;
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+/* ---------------------------
+   Game state
+   --------------------------- */
+let qor = 1000;
+let wave = 1;
+let isWaveRunning = false;
+let countdown = 0;
+let selectedTowerType = null;
+
+const infoBox = document.getElementById('info-box');
+const qorEl = document.getElementById('qor');
+const waveEl = document.getElementById('wave');
+const waveStatusEl = document.getElementById('wave-status');
+const startBtn = document.getElementById('start-wave');
+const countdownEl = document.getElementById('countdown');
+
+/* ---------------------------
+   Background animated circuit lines
+   --------------------------- */
+const circuitLines = [];
+const LINES = 70;
+for(let i=0;i<LINES;i++){
+  circuitLines.push({ x: Math.random()*canvas.width, y: Math.random()*canvas.height, len: 30+Math.random()*90, speed: 0.2+Math.random()*0.7 });
+}
+function drawBackground(){
+  ctx.fillStyle = '#060606';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  ctx.lineWidth = 1;
+  for(const l of circuitLines){
+    ctx.strokeStyle = 'rgba(0,255,209,0.06)';
+    ctx.beginPath();
+    ctx.moveTo(l.x,l.y);
+    ctx.lineTo(l.x + l.len, l.y);
+    ctx.stroke();
+    l.x -= l.speed;
+    if(l.x + l.len < 0){ l.x = canvas.width; l.y = Math.random()*canvas.height; }
+  }
+}
+
+/* ---------------------------
+   Path (kelok) & nodes
+   --------------------------- */
+const path = [
+  {x: canvas.width - 80, y: 120},
+  {x: canvas.width - 340, y: 120},
+  {x: canvas.width - 340, y: 320},
+  {x: canvas.width - 620, y: 320},
+  {x: canvas.width - 620, y: 180},
+  {x: 80, y: 180}
+];
+// nodes are at key belokan positions
+const nodes = [
+  {x: path[1].x, y: path[1].y, tower: null, cooldown:0},
+  {x: path[2].x, y: path[2].y, tower: null, cooldown:0},
+  {x: path[3].x, y: path[3].y, tower: null, cooldown:0},
+  {x: path[4].x, y: path[4].y, tower: null, cooldown:0}
+];
+
+/* ---------------------------
+   Towers & definitions
+   --------------------------- */
+const TOWER_TYPES = {
+  firewall: {id:'firewall', name:'AI Firewall', cost:100, color:'#ffd166', damage:10, range:120, fireRate:60, weakness:'Ransomware'}, // fast fire
+  laser:    {id:'laser', name:'Quantum Laser', cost:200, color:'#7afcff', damage:30, range:220, fireRate:120, weakness:'Trojan'}, // heavy long range
+  antivirus:{id:'antivirus', name:'Antivirus Turret', cost:150, color:'#7cff9a', damage:12, range:140, fireRate:30, weakness:'Worm'} // high RoF
+};
+const towerListEl = document.getElementById('tower-list');
+// render tower shop
+for(const key of Object.keys(TOWER_TYPES)){
+  const t = TOWER_TYPES[key];
+  const el = document.createElement('div');
+  el.className = 'tower-btn';
+  el.innerHTML = `<strong style="color:${t.color}">${t.name}</strong><br><span class="small">${t.cost} QOR</span>`;
+  el.onclick = ()=>{ selectedTowerType = t.id; updateInfo(`${t.name}`, `Cost: ${t.cost} QOR<br>Range: ${t.range}<br>Damage: ${t.damage}<br>Effective vs: ${t.weakness}`) };
+  towerListEl.appendChild(el);
+}
+
+/* ---------------------------
+   Enemy types
+   --------------------------- */
+const ENEMY_TYPES = {
+  Trojan:    {name:'Trojan', hp:100, speed:1.1, color:'#ff6b6b'},
+  Worm:      {name:'Worm', hp:70,  speed:2.0, color:'#9d7cff'},
+  Ransomware:{name:'Ransomware', hp:220,speed:0.6, color:'#ffd166'}
+};
+let enemies = []; // {type, x,y,pathIndex,hp}
+
+/* ---------------------------
+   Bullets/visuals
+   --------------------------- */
+let bullets = []; // {x,y,tx,ty,color,life}
+
+/* ---------------------------
+   UI helpers
+   --------------------------- */
+function updateInfo(title, body){
+  infoBox.innerHTML = `<strong>${title}</strong><br>${body}`;
+}
+function updateQOR(){ qorEl.textContent = qor; }
+function updateWaveUI(){ waveEl.textContent = wave; }
+
+/* ---------------------------
+   Spawning & Wave logic
+   --------------------------- */
+function startCountdownAndWave(){
+  if(isWaveRunning) return;
+  countdown = 3; waveStatusEl.textContent = 'Starting...'; startBtn.disabled = true; countdownEl.style.display='block'; countdownEl.textContent = countdown;
+  const iv = setInterval(()=>{
+    countdown--;
+    if(countdown<=0){
+      clearInterval(iv); countdownEl.style.display='none'; spawnWave(); return;
+    }
+    countdownEl.textContent = countdown;
+  },1000);
+}
+
+startBtn.addEventListener('click', startCountdownAndWave);
+
+function spawnWave(){
+  isWaveRunning = true;
+  waveStatusEl.textContent = 'Spawning';
+  // spawn count scales with wave
+  const count = 4 + wave*2;
+  let i=0;
+  const spawnInterval = setInterval(()=>{
+    if(i>=count){ clearInterval(spawnInterval); 
+      // after all spawned, mark wave end in a few seconds when all enemies cleared
+      const endCheck = setInterval(()=>{
+        if(enemies.length===0){ clearInterval(endCheck); isWaveRunning=false; wave++; updateWaveUI(); startBtn.disabled=false; waveStatusEl.textContent='Idle'; }
+      },1000);
+      return;
+    }
+    // pick random enemy type with weighted chance (more normal)
+    const r = Math.random();
+    let typeKey = 'Trojan';
+    if(r<0.20) typeKey='Ransomware';
+    else if(r<0.45) typeKey='Worm';
+    else typeKey='Trojan';
+    const t = ENEMY_TYPES[typeKey];
+    enemies.push({ type: t, x: path[0].x, y: path[0].y, pathIndex:0, hp: t.hp, maxHp: t.hp });
+    i++;
+  }, 700);
+}
+
+/* ---------------------------
+   Game interaction: place / sell tower & click enemy for info
+   --------------------------- */
+canvas.addEventListener('click', (ev)=>{
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+
+  // nodes
+  for(const node of nodes){
+    const d = Math.hypot(mx-node.x, my-node.y);
+    if(d < 25){
+      if(node.tower === null){
+        // place
+        if(!selectedTowerType){ updateInfo('Info','Select a tower from left first'); return; }
+        const t = TOWER_TYPES[selectedTowerType];
+        if(qor < t.cost){ updateInfo('Info','Not enough QOR'); return; }
+        node.tower = { ...t, cooldown:0 };
+        qor -= t.cost; updateQOR(); updateInfo('Placed', `${t.name} placed`); return;
+      } else {
+        // sell & refund 50%
+        const refund = Math.floor(node.tower.cost * 0.5);
+        qor += refund; updateQOR(); updateInfo('Sold', `${node.tower.name} removed (+${refund} QOR)`); node.tower=null; return;
+      }
+    }
+  }
+
+  // click enemy for info
+  for(const e of enemies){
+    const d = Math.hypot(mx-e.x, my-e.y);
+    if(d < 18){
+      updateInfo(e.type.name, `HP: ${Math.max(0,Math.round(e.hp))}<br>Speed: ${e.type.speed}`); return;
+    }
+  }
+});
+
+/* ---------------------------
+   Movement, towers attack, bullets, cleanup
+   --------------------------- */
+function moveEnemies(){
+  for(let i = enemies.length-1;i>=0;i--){
+    const en = enemies[i];
+    const next = path[en.pathIndex+1];
+    if(!next){
+      // reached wallet -> game over
+      alert('Game Over — a virus reached the wallet.');
+      location.reload();
+      return;
+    }
+    const dx = next.x - en.x;
+    const dy = next.y - en.y;
+    const dist = Math.hypot(dx,dy);
+    if(dist < en.type.speed){ en.pathIndex++; if(en.pathIndex >= path.length-1) continue; }
+    else { en.x += (dx/dist)*en.type.speed; en.y += (dy/dist)*en.type.speed; }
+  }
+}
+
+function towersAttack(){
+  for(const node of nodes){
+    if(!node.tower) continue;
+    if(node.tower.cooldown>0){ node.tower.cooldown--; continue; }
+    // find target: nearest enemy within range
+    let target = null; let md = Infinity;
+    for(const e of enemies){
+      const d = Math.hypot(e.x - node.x, e.y - node.y);
+      if(d <= node.tower.range && d < md){
+        md = d; target = e;
+      }
+    }
+    if(target){
+      // compute damage with weakness
+      let dmg = node.tower.damage;
+      if(target.type.name === node.tower.weakness) dmg *= 2;
+      target.hp -= dmg;
+      // spawn a bullet visual (line that will be drawn briefly)
+      bullets.push({ x: node.x, y: node.y, tx: target.x, ty: target.y, color: node.tower.color, life:8 });
+      node.tower.cooldown = Math.max(4, Math.floor(node.tower.fireRate/4)); // convert fireRate to frames-ish
+    }
+  }
+}
+
+function updateBullets(){
+  for(let i = bullets.length-1;i>=0;i--){
+    bullets[i].life--;
+    if(bullets[i].life<=0) bullets.splice(i,1);
+  }
+}
+
+function cleanupDead(){
+  for(let i=enemies.length-1;i>=0;i--){
+    if(enemies[i].hp <= 0){
+      qor += 15; updateQOR(); // reward
+      enemies.splice(i,1);
+    }
+  }
+}
+
+/* ---------------------------
+   Drawing helpers
+   --------------------------- */
+function drawPath(){
+  ctx.save();
+  ctx.lineWidth = 18; ctx.lineCap='round';
+  ctx.strokeStyle = 'rgba(80,80,80,0.9)';
+  ctx.beginPath(); ctx.moveTo(path[0].x,path[0].y);
+  for(let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y);
+  ctx.stroke();
+  // thin inner neon
+  ctx.strokeStyle = 'rgba(0,255,209,0.08)'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(path[0].x,path[0].y);
+  for(let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y); ctx.stroke();
+  ctx.restore();
+}
+function drawNodes(){
+  for(const n of nodes){
+    ctx.beginPath();
+    ctx.arc(n.x,n.y,24,0,Math.PI*2);
+    ctx.fillStyle = n.tower ? n.tower.color : 'rgba(0,120,255,0.14)';
+    ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#0ff'; ctx.stroke();
+    if(n.tower){
+      ctx.fillStyle = '#000'; ctx.font = '12px Arial'; ctx.textAlign='center'; ctx.fillText(n.tower.name.split(' ')[0], n.x, n.y+4);
+    }
+  }
+}
+function drawEnemies(){
+  for(const e of enemies){
+    ctx.beginPath(); ctx.arc(e.x,e.y,14,0,Math.PI*2); ctx.fillStyle = e.type.color; ctx.fill(); ctx.lineWidth=2; ctx.strokeStyle='#000'; ctx.stroke();
+    // hp bar
+    ctx.fillStyle='#222'; ctx.fillRect(e.x-16,e.y-22,32,6);
+    ctx.fillStyle='#0f0'; ctx.fillRect(e.x-16,e.y-22,32*(Math.max(0,e.hp)/e.maxHp),6);
+  }
+}
+function drawBullets(){
+  for(const b of bullets){
+    ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(b.tx,b.ty); ctx.strokeStyle=b.color; ctx.lineWidth=2; ctx.stroke();
+  }
+}
+
+/* ---------------------------
+   Main loop
+   --------------------------- */
+function loop(){
+  drawBackground();
+  drawPath();
+  drawNodes();
+  drawEnemies();
+  drawBullets();
+
+  if(isWaveRunning) moveEnemies();
+  towersAttack();
+  updateBullets();
+  cleanupDead();
+
+  // countdown UI
+  if(countdown>0){ countdownEl.style.display='block'; countdownEl.textContent = countdown; } else { countdownEl.style.display='none'; }
+
+  requestAnimationFrame(loop);
+}
+loop();
+
+/* ---------------------------
+   Auto-resize path & nodes when resizing
+   --------------------------- */
+window.addEventListener('resize', ()=>{
+  // recompute path positions relative to width (simple approach)
+  // for simplicity in prototype we won't reflow nodes; user can refresh if layout odd
+});
+
+/* ---------------------------
+   Initial helpers
+   --------------------------- */
+updateQOR(); updateWaveUI();
+updateInfo('Welcome','Place towers on blue nodes; start waves using Start Wave button.');
+</script>
+</body>
+</html>
